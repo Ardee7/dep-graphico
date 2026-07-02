@@ -1,17 +1,31 @@
 import React, { useMemo, useState } from "react";
 
-const sampleText = `security            → referencedata, transactionlogging
-referencedata        → appointmentbooking, security, transactionlogging
-transactionlogging   → security, transactionlogging(self-audit)
-transaction          → transactionlogging
-fileservice          → security, transactionlogging
-notification         → referencedata, security, transactionlogging
-approval             → security, notification, referencedata
-customer-accounts    → onboarding, fileservice, referencedata, security, transactionlogging
-customer-onboarding  → accounts, appointmentbooking, notification, approval, fileservice, referencedata, security, transactionlogging
-appointmentbooking   → accounts, notification, onboarding, referencedata, security, transactionlogging, QMS(ext), Mulesoft(ext)`;
+const sampleText = `Client               → UserService API
+UserService API      → FusionAuth(ext), Profile API, Audit Log
+FusionAuth           → UserService API
+Profile API          → Database
+Audit Log            → Observability(ext)
+Database             → Backup Service
+Backup Service       → Object Storage(ext)`;
+
+const sampleFlows = [
+  {
+    id: "sample-login-flow",
+    name: "Login",
+    description: "Credential login from browser request through identity provider and back to the client.",
+    steps: [
+      { unit: "Client", type: "frontend", action: "Submit credentials" },
+      { unit: "UserService API", type: "api", action: "Validate request and start authentication" },
+      { unit: "FusionAuth", type: "external", action: "Authenticate credentials" },
+      { unit: "UserService API", type: "api", action: "Create application session" },
+      { unit: "Client", type: "frontend", action: "Receive login response" },
+    ],
+  },
+];
 
 const initialForm = { name: "", dependencies: "", highRisk: false };
+const flowStepTypes = ["frontend", "api", "service", "external", "database", "event"];
+const flowStepColors = ["#2563eb", "#dc2626", "#16a34a", "#9333ea", "#ea580c", "#0891b2", "#be123c", "#4f46e5"];
 const exportTypes = {
   txt: "text/plain",
   json: "application/json",
@@ -119,6 +133,58 @@ function parseJsonImport(text) {
   return [...map.values()];
 }
 
+function parseFlowsFromImport(text, units = []) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) return [];
+
+  const parsed = JSON.parse(trimmed);
+  if (!Array.isArray(parsed.flows)) return [];
+  return parsed.flows.map((flow) => normalizeFlow(flow, units)).filter((flow) => flow.steps.length > 1);
+}
+
+function inferStepType(unit) {
+  if (unit?.external) return "external";
+
+  const name = unit?.name?.toLowerCase() ?? "";
+  if (name.includes("client") || name.includes("frontend") || name.includes("browser")) return "frontend";
+  if (name.includes("api")) return "api";
+  if (name.includes("database") || name.includes("db")) return "database";
+  return "service";
+}
+
+function normalizeFlowStep(step, units = []) {
+  if (typeof step === "string") {
+    const unit = units.find((item) => item.name === step);
+    return { unit: normalizeName(step), type: inferStepType(unit), action: "" };
+  }
+
+  const unitName = normalizeName(step.unit ?? step.name);
+  const unit = units.find((item) => item.name === unitName);
+  const type = flowStepTypes.includes(step.type) ? step.type : inferStepType(unit);
+  return {
+    unit: unitName,
+    type,
+    action: String(step.action ?? "").trim(),
+  };
+}
+
+function normalizeFlow(flow, units = []) {
+  const steps = Array.isArray(flow.steps)
+    ? flow.steps.map((step) => normalizeFlowStep(step, units)).filter((step) => step.unit)
+    : [];
+
+  return {
+    id: flow.id ?? crypto.randomUUID(),
+    name: normalizeName(flow.name) || "Untitled flow",
+    description: String(flow.description ?? "").trim(),
+    steps,
+  };
+}
+
+function getFlowUnitNames(flowSteps) {
+  return flowSteps.map((step) => (typeof step === "string" ? step : step.unit)).filter(Boolean);
+}
+
 function serializeDependency(dependency) {
   if (!dependency.label) return dependency.name;
   return `${dependency.name}(${dependency.label})`;
@@ -211,14 +277,6 @@ function getAssessment(unitName, edges) {
   };
 }
 
-function getFlowEdgeIds(flowSteps) {
-  const ids = new Set();
-  for (let index = 0; index < flowSteps.length - 1; index += 1) {
-    ids.add(`${flowSteps[index]}->${flowSteps[index + 1]}`);
-  }
-  return ids;
-}
-
 export default function App() {
   const [units, setUnits] = useState(() => parseImport(sampleText));
   const [importText, setImportText] = useState(sampleText);
@@ -227,10 +285,11 @@ export default function App() {
   const [selectedUnit, setSelectedUnit] = useState("");
   const [mode, setMode] = useState("assess");
   const [activeTool, setActiveTool] = useState("import");
-  const [flowName, setFlowName] = useState("login flow");
+  const [flowName, setFlowName] = useState("Login");
+  const [flowDescription, setFlowDescription] = useState("");
   const [draftFlow, setDraftFlow] = useState([]);
-  const [flows, setFlows] = useState([]);
-  const [selectedFlowId, setSelectedFlowId] = useState("");
+  const [flows, setFlows] = useState(() => sampleFlows.map((flow) => normalizeFlow(flow, parseImport(sampleText))));
+  const [selectedFlowId, setSelectedFlowId] = useState(sampleFlows[0].id);
   const [exportFormat, setExportFormat] = useState("txt");
   const [exportValue, setExportValue] = useState("");
   const [message, setMessage] = useState("");
@@ -240,8 +299,8 @@ export default function App() {
   const selectedFlow = flows.find((flow) => flow.id === selectedFlowId);
   const selectedUnitDetails = units.find((unit) => unit.name === selectedUnit);
   const visibleFlowSteps = selectedFlow?.steps ?? draftFlow;
+  const visibleFlowNames = getFlowUnitNames(visibleFlowSteps);
   const assessment = useMemo(() => getAssessment(selectedUnit, edges), [selectedUnit, edges]);
-  const flowEdgeIds = useMemo(() => getFlowEdgeIds(visibleFlowSteps), [visibleFlowSteps]);
   const filteredUnits = units
     .filter((unit) => unit.name.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -250,16 +309,19 @@ export default function App() {
     units: units.length,
     edges: edges.length,
     highRisk: units.filter((unit) => unit.highRisk).length,
+    flows: flows.length,
   };
 
   function importData() {
     try {
       const imported = parseImport(importText);
+      const importedFlows = parseFlowsFromImport(importText, imported);
       setUnits(imported);
       setSelectedUnit(imported[0]?.name ?? "");
-      setSelectedFlowId("");
+      setFlows(importedFlows);
+      setSelectedFlowId(importedFlows[0]?.id ?? "");
       setDraftFlow([]);
-      setMessage(`Imported ${imported.length} units.`);
+      setMessage(`Imported ${imported.length} units and ${importedFlows.length} flows.`);
     } catch (error) {
       setMessage(error.message);
     }
@@ -304,8 +366,8 @@ export default function App() {
           dependencies: unit.dependencies.filter((dependency) => dependency.name !== name),
         })),
     );
-    setDraftFlow((current) => current.filter((step) => step !== name));
-    setFlows((current) => current.map((flow) => ({ ...flow, steps: flow.steps.filter((step) => step !== name) })));
+    setDraftFlow((current) => current.filter((step) => step.unit !== name));
+    setFlows((current) => current.map((flow) => ({ ...flow, steps: flow.steps.filter((step) => step.unit !== name) })));
     if (selectedUnit === name) setSelectedUnit("");
   }
 
@@ -315,11 +377,24 @@ export default function App() {
 
   function handleUnitClick(name) {
     if (mode === "flow") {
-      setDraftFlow((current) => [...current, name]);
+      const unit = units.find((item) => item.name === name);
+      setDraftFlow((current) => [...current, { unit: name, type: inferStepType(unit), action: "" }]);
       setSelectedFlowId("");
       return;
     }
     setSelectedUnit(name);
+  }
+
+  function updateFlowStep(index, field, value) {
+    setDraftFlow((current) =>
+      current.map((step, stepIndex) => (stepIndex === index ? { ...step, [field]: value } : step)),
+    );
+    setSelectedFlowId("");
+  }
+
+  function removeFlowStep(index) {
+    setDraftFlow((current) => current.filter((_, stepIndex) => stepIndex !== index));
+    setSelectedFlowId("");
   }
 
   function undoFlowStep() {
@@ -333,11 +408,17 @@ export default function App() {
       return;
     }
 
-    const flow = { id: crypto.randomUUID(), name: cleanName, steps: draftFlow };
+    const flow = normalizeFlow({
+      id: crypto.randomUUID(),
+      name: cleanName,
+      description: flowDescription,
+      steps: draftFlow,
+    }, units);
     setFlows((current) => [...current, flow]);
     setSelectedFlowId(flow.id);
     setDraftFlow([]);
     setFlowName("");
+    setFlowDescription("");
     setMode("assess");
     setMessage(`${cleanName} saved.`);
   }
@@ -345,6 +426,13 @@ export default function App() {
   function removeFlow(id) {
     setFlows((current) => current.filter((flow) => flow.id !== id));
     if (selectedFlowId === id) setSelectedFlowId("");
+  }
+
+  function clearHighlights() {
+    setSelectedUnit("");
+    setSelectedFlowId("");
+    setDraftFlow([]);
+    setMessage("Highlights cleared.");
   }
 
   function produceExport(format) {
@@ -378,13 +466,13 @@ export default function App() {
     <main className="app-shell">
       <aside className="sidebar" aria-label="Dependency graph controls">
         <section className="brand-block">
-          <p className="eyebrow">Dependency Mapper</p>
+          <p className="eyebrow">Flow Mapper</p>
           <h1>Dep Graphico</h1>
-          <p className="lede">Map systems, assess dependencies, and save important flows.</p>
+          <p className="lede">Map systems, assess dependencies, and trace user journeys across services.</p>
         </section>
 
         <nav className="tool-tabs" aria-label="Workspace tools">
-          {["import", "unit", "export"].map((tool) => (
+          {["import", "unit", "flow", "export"].map((tool) => (
             <button
               className={activeTool === tool ? "active" : ""}
               key={tool}
@@ -405,7 +493,18 @@ export default function App() {
             <div className="button-row">
               <button type="button" onClick={importData}>Import</button>
               <button className="secondary" type="button" onClick={() => setImportText(sampleText)}>Sample</button>
-              <button className="secondary danger" type="button" onClick={() => setUnits([])}>Clear Map</button>
+              <button
+                className="secondary danger"
+                type="button"
+                onClick={() => {
+                  setUnits([]);
+                  setFlows([]);
+                  setDraftFlow([]);
+                  setSelectedFlowId("");
+                }}
+              >
+                Clear Map
+              </button>
             </div>
           </section>
         )}
@@ -450,6 +549,58 @@ export default function App() {
           </section>
         )}
 
+        {activeTool === "flow" && (
+          <section className="panel flow-editor-panel">
+            <div className="panel-heading">
+              <h2>Trace Flow</h2>
+            </div>
+            <label>
+              Flow name
+              <input value={flowName} onChange={(event) => setFlowName(event.target.value)} type="text" placeholder="Login" />
+            </label>
+            <label>
+              Description
+              <input
+                value={flowDescription}
+                onChange={(event) => setFlowDescription(event.target.value)}
+                type="text"
+                placeholder="What user journey or API call is this?"
+              />
+            </label>
+            <div className="flow-step-editor" aria-label="Draft flow steps">
+              {draftFlow.length ? (
+                draftFlow.map((step, index) => (
+                  <article className="flow-step-form" key={`${step.unit}-${index}`}>
+                    <div className="step-number">{index + 1}</div>
+                    <div className="step-fields">
+                      <strong>{step.unit}</strong>
+                      <select value={step.type} onChange={(event) => updateFlowStep(index, "type", event.target.value)}>
+                        {flowStepTypes.map((type) => <option key={type} value={type}>{type}</option>)}
+                      </select>
+                      <input
+                        value={step.action}
+                        onChange={(event) => updateFlowStep(index, "action", event.target.value)}
+                        type="text"
+                        placeholder="request, response, validation, event..."
+                      />
+                    </div>
+                    <button className="icon-button" type="button" aria-label={`Remove ${step.unit}`} onClick={() => removeFlowStep(index)}>
+                      ×
+                    </button>
+                  </article>
+                ))
+              ) : (
+                <p className="hint">Switch to Flow mode, then click units in the graph or unit list to build the sequence.</p>
+              )}
+            </div>
+            <div className="button-row flow-editor-actions">
+              <button type="button" onClick={saveFlow}>Save Flow</button>
+              <button className="secondary" type="button" onClick={undoFlowStep}>Undo</button>
+              <button className="secondary danger" type="button" onClick={() => setDraftFlow([])}>Reset</button>
+            </div>
+          </section>
+        )}
+
         {activeTool === "export" && (
           <section className="panel">
             <div className="panel-heading">
@@ -473,12 +624,13 @@ export default function App() {
       <section className="workspace">
         <header className="toolbar">
           <div>
-            <p className="eyebrow">System View</p>
-            <h2>Service Dependency Graph</h2>
+            <p className="eyebrow">System and Flow View</p>
+            <h2>Service Flow Graph</h2>
           </div>
           <div className="stats" aria-label="Graph summary">
             <span><strong>{stats.units}</strong> units</span>
             <span><strong>{stats.edges}</strong> links</span>
+            <span><strong>{stats.flows}</strong> flows</span>
             <span><strong>{stats.highRisk}</strong> high risk</span>
           </div>
         </header>
@@ -499,13 +651,27 @@ export default function App() {
           )}
           {mode === "flow" && (
             <div className="flow-command">
-              <input value={flowName} onChange={(event) => setFlowName(event.target.value)} type="text" placeholder="flow name" />
-              <button type="button" onClick={saveFlow}>Save Flow</button>
+              <span>{draftFlow.length ? `${draftFlow.length} steps in draft` : "Click units to build the runtime sequence"}</span>
+              <button type="button" onClick={() => setActiveTool("flow")}>Edit Flow</button>
               <button className="secondary" type="button" onClick={undoFlowStep}>Undo Step</button>
-              <button className="secondary danger" type="button" onClick={() => setDraftFlow([])}>Reset</button>
             </div>
           )}
+          <button className="secondary clear-highlights-button" type="button" onClick={clearHighlights}>
+            Clear Highlights
+          </button>
         </section>
+
+        {visibleFlowSteps.length > 1 && (
+          <FlowSequenceLane
+            flowName={selectedFlow?.name ?? (flowName || "Draft trace")}
+            selectedUnit={selectedUnit}
+            steps={visibleFlowSteps}
+            onStepClick={(unit) => {
+              setSelectedUnit(unit);
+              setMode("assess");
+            }}
+          />
+        )}
 
         <section className="graph-layout">
           <Graph
@@ -513,8 +679,7 @@ export default function App() {
             layout={layout}
             assessment={assessment}
             selectedUnit={selectedUnit}
-            flowEdgeIds={flowEdgeIds}
-            flowSteps={visibleFlowSteps}
+            flowSteps={visibleFlowNames}
             mode={mode}
             onUnitClick={handleUnitClick}
           />
@@ -574,24 +739,38 @@ export default function App() {
               </div>
             </section>
 
-            <section className="inspector-section">
+            <section className="inspector-section flow-traces-section">
               <div className="table-heading compact">
-                <h2>Flows</h2>
+                <h2>Flow Traces</h2>
               </div>
-              <div className="flow-draft">
-                <p className="eyebrow">Current path</p>
-                <strong>{visibleFlowSteps.length ? visibleFlowSteps.join(" → ") : "No path selected"}</strong>
-              </div>
-              <div className="flow-list">
-                {flows.map((flow) => (
-                  <article className={`flow-card ${flow.id === selectedFlowId ? "selected" : ""}`} key={flow.id}>
-                    <button type="button" onClick={() => setSelectedFlowId(flow.id)}>
-                      <strong>{flow.name}</strong>
-                      <span>{flow.steps.join(" → ")}</span>
-                    </button>
-                    <button className="small-button secondary" type="button" onClick={() => removeFlow(flow.id)}>Remove</button>
-                  </article>
-                ))}
+              <div className="flow-traces-scroll">
+                <div className="flow-draft">
+                  <p className="eyebrow">{selectedFlow ? selectedFlow.name : "Draft trace"}</p>
+                  {selectedFlow?.description && <span>{selectedFlow.description}</span>}
+                  <strong>{visibleFlowNames.length ? visibleFlowNames.join(" → ") : "No path selected"}</strong>
+                </div>
+                {visibleFlowSteps.length > 0 && (
+                  <ol className="trace-list">
+                    {visibleFlowSteps.map((step, index) => (
+                      <li key={`${step.unit}-${index}`}>
+                        <span className={`step-type ${step.type}`}>{step.type}</span>
+                        <strong>{step.unit}</strong>
+                        {step.action && <p>{step.action}</p>}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                <div className="flow-list">
+                  {flows.map((flow) => (
+                    <article className={`flow-card ${flow.id === selectedFlowId ? "selected" : ""}`} key={flow.id}>
+                      <button type="button" onClick={() => setSelectedFlowId(flow.id)}>
+                        <strong>{flow.name}</strong>
+                        <span>{getFlowUnitNames(flow.steps).join(" → ")}</span>
+                      </button>
+                      <button className="small-button secondary" type="button" onClick={() => removeFlow(flow.id)}>Remove</button>
+                    </article>
+                  ))}
+                </div>
               </div>
             </section>
           </aside>
@@ -601,7 +780,7 @@ export default function App() {
   );
 }
 
-function Graph({ edges, layout, assessment, selectedUnit, flowEdgeIds, flowSteps, mode, onUnitClick }) {
+function Graph({ edges, layout, assessment, selectedUnit, flowSteps, mode, onUnitClick }) {
   const flowNodes = new Set(flowSteps);
 
   return (
@@ -620,8 +799,7 @@ function Graph({ edges, layout, assessment, selectedUnit, flowEdgeIds, flowSteps
               source={layout.nodeByName.get(edge.source)}
               target={layout.nodeByName.get(edge.target)}
               assessed={assessment.edgeIds.has(edge.id)}
-              flow={flowEdgeIds.has(`${edge.source}->${edge.target}`)}
-              muted={selectedUnit && !assessment.edgeIds.has(edge.id) && !flowEdgeIds.has(`${edge.source}->${edge.target}`)}
+              muted={selectedUnit && !assessment.edgeIds.has(edge.id)}
             />
           ))}
         </g>
@@ -656,17 +834,57 @@ function Graph({ edges, layout, assessment, selectedUnit, flowEdgeIds, flowSteps
   );
 }
 
-function Edge({ edge, source, target, assessed, flow, muted }) {
+function FlowSequenceLane({ flowName, selectedUnit, steps, onStepClick }) {
+  return (
+    <section className="flow-sequence-lane" aria-label={`${flowName} sequence`}>
+      <div className="flow-sequence-heading">
+        <p className="eyebrow">Selected Flow</p>
+        <strong>{flowName}</strong>
+      </div>
+      <div className="flow-sequence-scroll">
+        {steps.map((step, index) => {
+          const color = flowStepColors[index % flowStepColors.length];
+          return (
+            <React.Fragment key={`${step.unit}-${index}`}>
+              <button
+                className={`flow-sequence-step ${selectedUnit === step.unit ? "active" : ""}`}
+                style={{ "--step-color": color }}
+                type="button"
+                onClick={() => onStepClick(step.unit)}
+              >
+                <span className="flow-sequence-number">Step {index + 1}</span>
+                <div>
+                  <strong>{step.unit}</strong>
+                  <span>{step.type}</span>
+                  {step.action && <p>{step.action}</p>}
+                </div>
+              </button>
+              {index < steps.length - 1 && (
+                <div className="flow-sequence-arrow" style={{ "--step-color": color }} aria-hidden="true">
+                  <span />
+                </div>
+              )}
+            </React.Fragment>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function Edge({ edge, source, target, assessed, muted }) {
   if (!source || !target) return null;
 
   if (edge.self) {
+    const labelX = source.x;
+    const labelY = source.y - 86;
     return (
-      <g className={`edge-group ${assessed ? "assessed" : ""} ${flow ? "flow" : ""} ${muted ? "muted" : ""}`}>
+      <g className={`edge-group ${assessed ? "assessed" : ""} ${muted ? "muted" : ""}`}>
         <path
           className="edge self"
           d={`M ${source.x + 58} ${source.y - 18} C ${source.x + 118} ${source.y - 86}, ${source.x - 118} ${source.y - 86}, ${source.x - 58} ${source.y - 18}`}
         />
-        {edge.label && <text className="edge-label" x={source.x} y={source.y - 86} textAnchor="middle">{edge.label}</text>}
+        {edge.label && <text className="edge-label" x={labelX} y={labelY} textAnchor="middle">{edge.label}</text>}
       </g>
     );
   }
@@ -685,7 +903,7 @@ function Edge({ edge, source, target, assessed, flow, muted }) {
   const normalY = dx / distance;
 
   return (
-    <g className={`edge-group ${assessed ? "assessed" : ""} ${flow ? "flow" : ""} ${muted ? "muted" : ""}`}>
+    <g className={`edge-group ${assessed ? "assessed" : ""} ${muted ? "muted" : ""}`}>
       <path className="edge" d={`M ${startX} ${startY} Q ${midX + normalX * curve} ${midY + normalY * curve}, ${endX} ${endY}`} />
       {edge.label && <text className="edge-label" x={midX + normalX * curve} y={midY + normalY * curve - 8} textAnchor="middle">{edge.label}</text>}
     </g>

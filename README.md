@@ -1,6 +1,6 @@
 # Dep Graphico
 
-A React web app for mapping dependencies between microservices, systems, or any named units.
+A React web app for mapping dependencies between microservices, systems, or any named units, then tracing user journeys and API flows across them.
 
 ## Run Locally
 
@@ -46,6 +46,7 @@ JSON:
 - Add, edit, remove, and filter units.
 - Mark units as high risk.
 - Select a unit to assess upstream and downstream connections.
-- Build a flow by clicking units in sequence, then save and reselect it.
+- Build a runtime flow by clicking units in sequence, annotate each step, then save and reselect it.
+- Track frontend, API, service, external, database, and event steps in a flow trace.
 - Track external dependencies with `(ext)`.
 - Export as text, JSON, or CSV, then download the current export.
